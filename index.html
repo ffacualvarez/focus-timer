@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0c0d10">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Focus">
+<title>Focus Timer</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<style>
+  :root{
+    --bg:#0c0d10;
+    --fg:#ececef;
+    --dim:#6f727b;
+    --line:#232529;
+    --work:#e8e9ec;
+    --break:#4fd1c5;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    background:var(--bg);
+    color:var(--fg);
+    font-family:ui-sans-serif,-apple-system,"Segoe UI",Inter,Helvetica,Arial,sans-serif;
+    display:flex;align-items:center;justify-content:center;
+    min-height:100vh;
+    padding:max(32px, env(safe-area-inset-top)) 20px max(32px, env(safe-area-inset-bottom));
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{width:100%;max-width:380px;text-align:center}
+
+  .phase{
+    font-size:11px;letter-spacing:.28em;text-transform:uppercase;
+    color:var(--dim);height:14px;
+  }
+  .phase.active{color:var(--accent,var(--fg))}
+
+  .ring{position:relative;width:250px;height:250px;margin:22px auto 8px}
+  .ring svg{width:100%;height:100%;transform:rotate(-90deg)}
+  .ring circle{fill:none;stroke-width:2}
+  .track{stroke:var(--line)}
+  .prog{stroke:var(--accent,var(--work));stroke-linecap:round;transition:stroke .4s}
+  .time{
+    position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    font-size:56px;font-weight:200;letter-spacing:-.02em;
+    font-variant-numeric:tabular-nums;font-feature-settings:"tnum";
+  }
+
+  .dots{display:flex;gap:7px;justify-content:center;height:8px;margin:4px 0 26px;flex-wrap:wrap}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--line);transition:background .3s}
+  .dot.done{background:var(--fg)}
+  .dot.now{background:var(--accent,var(--work));box-shadow:0 0 0 3px rgba(255,255,255,.07)}
+
+  .controls{display:flex;gap:10px;justify-content:center;margin-bottom:34px}
+  button{
+    font:inherit;font-size:13px;letter-spacing:.06em;
+    background:transparent;color:var(--fg);
+    border:1px solid var(--line);border-radius:999px;
+    padding:11px 30px;cursor:pointer;transition:.15s;
+  }
+  button:hover{border-color:var(--dim)}
+  button.primary{background:var(--fg);color:var(--bg);border-color:var(--fg);min-width:130px}
+  button.primary:hover{opacity:.85}
+  button:disabled{opacity:.3;cursor:default}
+
+  .settings{
+    border-top:1px solid var(--line);padding-top:20px;
+    display:flex;flex-direction:column;gap:12px;
+  }
+  .row{display:flex;align-items:center;justify-content:space-between}
+  .row label{font-size:13px;color:var(--dim)}
+  .row input{
+    width:74px;background:transparent;border:1px solid var(--line);border-radius:7px;
+    color:var(--fg);font:inherit;font-size:14px;text-align:center;padding:7px 0;
+    font-variant-numeric:tabular-nums;
+  }
+  .row input:focus{outline:none;border-color:var(--dim)}
+  .row input:disabled{opacity:.4}
+  input[type=number]::-webkit-outer-spin-button,
+  input[type=number]::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+  input[type=number]{-moz-appearance:textfield}
+
+  .vol{
+    position:relative;width:150px;height:24px;
+    cursor:pointer;touch-action:none;
+    -webkit-user-select:none;user-select:none;
+  }
+  .vol:focus{outline:none}
+  .vol .track,.vol .fill{
+    position:absolute;top:50%;margin-top:-1.5px;height:3px;border-radius:2px;
+  }
+  .vol .track{left:0;right:0;background:var(--line)}
+  .vol .fill{left:0;background:var(--fg)}
+  .vol .knob{
+    position:absolute;top:50%;width:11px;height:11px;margin-top:-5.5px;
+    border-radius:50%;background:var(--fg);transform:translateX(-50%);
+  }
+  .vol:focus-visible .knob{box-shadow:0 0 0 4px rgba(255,255,255,.14)}
+  .vol.muted .fill,.vol.muted .knob{background:var(--dim)}
+
+  .hint{margin-top:18px;font-size:11px;color:#42444a;letter-spacing:.04em}
+  /* en touch no hay teclado: los atajos no aplican */
+  @media (hover:none) and (pointer:coarse){ .hint{display:none} }
+</style>
+</head>
+<body>
+<div class="wrap" id="wrap">
+
+  <div class="phase" id="phase">READY</div>
+
+  <div class="ring">
+    <svg viewBox="0 0 100 100" aria-hidden="true">
+      <circle class="track" cx="50" cy="50" r="47"></circle>
+      <circle class="prog" id="prog" cx="50" cy="50" r="47"
+              stroke-dasharray="295.3" stroke-dashoffset="0"></circle>
+    </svg>
+    <div class="time" id="time">45:00</div>
+  </div>
+
+  <div class="dots" id="dots"></div>
+
+  <div class="controls">
+    <button class="primary" id="startBtn">Start</button>
+    <button id="resetBtn">Reset</button>
+  </div>
+
+  <div class="settings">
+    <div class="row"><label for="workIn">Work</label><input id="workIn" type="number" min="1" max="180" step="1" value="45"></div>
+    <div class="row"><label for="breakIn">Break</label><input id="breakIn" type="number" min="1" max="120" step="1" value="15"></div>
+    <div class="row"><label for="setsIn">Sets</label><input id="setsIn" type="number" min="1" max="20" step="1" value="4"></div>
+    <div class="row">
+      <label id="volLabel">Volume</label>
+      <div class="vol" id="vol" role="slider" tabindex="0" aria-labelledby="volLabel"
+           aria-valuemin="0" aria-valuemax="16" aria-valuenow="10">
+        <div class="track"></div>
+        <div class="fill" id="volFill"></div>
+        <div class="knob" id="volKnob"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="hint">space = start / pause &nbsp;·&nbsp; r = reset &nbsp;·&nbsp; ↑ ↓ = volume</div>
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  var $ = function(id){ return document.getElementById(id); };
+  var phaseEl=$("phase"), timeEl=$("time"), progEl=$("prog"), dotsEl=$("dots"),
+      startBtn=$("startBtn"), resetBtn=$("resetBtn"),
+      workIn=$("workIn"), breakIn=$("breakIn"), setsIn=$("setsIn"),
+      root=document.documentElement;
+
+  var CIRC = 2 * Math.PI * 47;
+  progEl.setAttribute("stroke-dasharray", CIRC.toFixed(2));
+
+  var state = {
+    running:false,
+    phase:"idle",      // idle | work | break | done
+    set:1,
+    total:4,
+    remaining:45*60*1000,
+    duration:45*60*1000,
+    endAt:0,
+    tick:null
+  };
+
+  function clampInput(el, def){
+    var v = parseInt(el.value, 10);
+    var min = parseInt(el.min,10), max = parseInt(el.max,10);
+    if(isNaN(v)) v = def;
+    if(v < min) v = min;
+    if(v > max) v = max;
+    el.value = v;
+    return v;
+  }
+  function workMs(){ return clampInput(workIn,45) * 60000; }
+  function breakMs(){ return clampInput(breakIn,15) * 60000; }
+  function setsN(){ return clampInput(setsIn,4); }
+
+  function fmt(ms){
+    if(ms < 0) ms = 0;
+    var s = Math.ceil(ms/1000);
+    var m = Math.floor(s/60);
+    s = s % 60;
+    return (m<10?"0":"")+m+":"+(s<10?"0":"")+s;
+  }
+
+  function accent(){
+    return state.phase === "break" ? "var(--break)" : "var(--work)";
+  }
+
+  function renderDots(){
+    dotsEl.innerHTML = "";
+    for(var i=1;i<=state.total;i++){
+      var d = document.createElement("div");
+      d.className = "dot";
+      if(state.phase==="done" || i < state.set) d.className += " done";
+      else if(i === state.set && state.phase!=="idle") d.className += " now";
+      dotsEl.appendChild(d);
+    }
+  }
+
+  function render(){
+    root.style.setProperty("--accent", accent());
+    timeEl.textContent = fmt(state.remaining);
+
+    var label;
+    if(state.phase === "idle") label = "READY";
+    else if(state.phase === "done") label = "DONE";
+    else label = (state.phase==="work" ? "FOCUS" : "BREAK") + " · " + state.set + "/" + state.total;
+    phaseEl.textContent = label;
+    phaseEl.className = "phase" + (state.phase==="idle"||state.phase==="done" ? "" : " active");
+
+    var frac = state.duration > 0 ? (state.remaining / state.duration) : 0;
+    if(frac < 0) frac = 0; if(frac > 1) frac = 1;
+    progEl.setAttribute("stroke-dashoffset", (CIRC * (1 - frac)).toFixed(2));
+
+    startBtn.textContent = state.phase === "done" ? "Start" :
+                           state.running ? "Pause" :
+                           state.phase === "idle" ? "Start" : "Resume";
+
+    var locked = state.running || (state.phase!=="idle" && state.phase!=="done");
+    workIn.disabled = breakIn.disabled = setsIn.disabled = locked;
+
+    document.title = (state.phase==="idle") ? "Focus Timer"
+                   : (state.phase==="done") ? "Done · Focus Timer"
+                   : fmt(state.remaining) + " " + (state.phase==="work"?"focus":"break");
+
+    renderDots();
+  }
+
+  // --- sonido (WebAudio, sin archivos externos) ---
+  var actx = null;
+  var VOL_STEPS = 16;
+  var volume = 10;              // 0..16, como el volumen de macOS
+  var lastNonZero = 10;
+
+  function gainFor(){
+    if(volume <= 0) return 0;
+    var f = volume / VOL_STEPS;
+    return 0.55 * f * f;        // curva cuadratica = escalones parejos al oido
+  }
+
+  function beep(freq, when, dur, peak){
+    if(!actx) return;
+    if(peak <= 0.0002) return;
+    var o = actx.createOscillator(), g = actx.createGain();
+    o.type = "sine";
+    o.frequency.value = freq;
+    var t0 = actx.currentTime + when;
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(peak, t0 + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g); g.connect(actx.destination);
+    o.start(t0);
+    o.stop(t0 + dur + 0.05);
+  }
+
+  var REPEATS = 3;      // cada aviso de fin de intervalo suena 3 veces
+  var GAP = 1.15;       // segundos entre repeticiones
+
+  function chime(kind){
+    var peak = gainFor();
+    if(peak === 0) return;
+    try{
+      if(!actx) actx = new (window.AudioContext||window.webkitAudioContext)();
+      if(actx.state === "suspended") actx.resume();
+
+      if(kind === "tick"){ beep(880,0,.07,peak); return; }
+
+      if(kind === "done"){
+        for(var r = 0; r < REPEATS; r++){
+          var t = r * GAP;
+          beep(660,t,.3,peak); beep(880,t+.2,.3,peak); beep(1046,t+.4,.6,peak);
+        }
+        return;
+      }
+
+      // break = dos notas ascendentes, work = descendentes
+      var a = (kind === "break") ? 660 : 880;
+      var b = (kind === "break") ? 880 : 660;
+      for(var i = 0; i < REPEATS; i++){
+        var o = i * GAP;
+        beep(a,o,.35,peak);
+        beep(b,o+.18,.4,peak);
+      }
+    }catch(e){}
+  }
+
+  // --- control de volumen: continuo entre 0 y 16 ---
+  var volEl = $("vol"), volFill = $("volFill"), volKnob = $("volKnob");
+  var KNOB = 11; // px, para que el centro nunca se salga de la barra
+
+  function renderVol(){
+    var p = volume / VOL_STEPS;
+    var pos = "calc(" + (p * 100) + "% + " + ((0.5 - p) * KNOB).toFixed(2) + "px)";
+    volFill.style.width = pos;
+    volKnob.style.left = pos;
+    volEl.classList.toggle("muted", volume === 0);
+    volEl.setAttribute("aria-valuenow", volume);
+    volEl.setAttribute("aria-valuetext", volume === 0 ? "muted" : volume + " de " + VOL_STEPS);
+  }
+
+  var lastTick = 0;
+  function setVolume(v, preview){
+    // siempre en pasos enteros: 0..16, tanto con el teclado como arrastrando
+    v = Math.max(0, Math.min(VOL_STEPS, Math.round(v)));
+    var changed = (v !== volume);
+    volume = v;
+    if(v > 0) lastNonZero = v;
+    renderVol();
+    // vista previa sonora, limitada para que arrastrar rapido no la amontone
+    if(changed && preview && v > 0 && Date.now() - lastTick > 60){
+      lastTick = Date.now();
+      primeAudio();
+      chime("tick");
+    }
+  }
+
+  function volFromEvent(e){
+    var r = volEl.getBoundingClientRect();
+    var usable = r.width - KNOB;
+    var rel = (e.clientX - r.left - KNOB / 2) / usable;
+    setVolume(rel * VOL_STEPS, true);
+  }
+
+  var dragging = false;
+  volEl.addEventListener("pointerdown", function(e){
+    dragging = true;
+    volEl.setPointerCapture(e.pointerId);
+    volFromEvent(e);
+    e.preventDefault();
+  });
+  volEl.addEventListener("pointermove", function(e){ if(dragging) volFromEvent(e); });
+  volEl.addEventListener("pointerup", function(){ dragging = false; });
+  volEl.addEventListener("pointercancel", function(){ dragging = false; });
+  function stepVol(dir){
+    lastTick = 0;
+    setVolume(volume + dir, true);
+  }
+
+  volEl.addEventListener("keydown", function(e){
+    if(e.key === "ArrowRight" || e.key === "ArrowUp"){ stepVol(1); e.preventDefault(); }
+    if(e.key === "ArrowLeft" || e.key === "ArrowDown"){ stepVol(-1); e.preventDefault(); }
+    if(e.key === "Home"){ setVolume(0, false); e.preventDefault(); }
+    if(e.key === "End"){ setVolume(VOL_STEPS, true); e.preventDefault(); }
+    if(e.key === "m" || e.key === "M"){ setVolume(volume === 0 ? lastNonZero : 0, false); e.preventDefault(); }
+  });
+  function primeAudio(){
+    try{
+      if(!actx) actx = new (window.AudioContext||window.webkitAudioContext)();
+      if(actx.state === "suspended") actx.resume();
+    }catch(e){}
+  }
+
+  // --- motor ---
+  function loop(){
+    state.remaining = state.endAt - Date.now();
+    if(state.remaining <= 0){
+      state.remaining = 0;
+      next();
+      return;
+    }
+    render();
+  }
+
+  function startPhase(phase, ms){
+    state.phase = phase;
+    state.duration = ms;
+    state.remaining = ms;
+    state.endAt = Date.now() + ms;
+    render();
+  }
+
+  function next(){
+    if(state.phase === "work"){
+      if(state.set >= state.total){
+        finish();
+      } else {
+        chime("break");
+        startPhase("break", breakMs());
+      }
+    } else if(state.phase === "break"){
+      state.set += 1;
+      chime("work");
+      startPhase("work", workMs());
+    }
+  }
+
+  function finish(){
+    stopTick();
+    keepAwake(false);
+    state.running = false;
+    state.phase = "done";
+    state.remaining = 0;
+    state.duration = 1;
+    chime("done");
+    render();
+  }
+
+  function stopTick(){
+    if(state.tick){ clearInterval(state.tick); state.tick = null; }
+  }
+
+  // mantiene la pantalla despierta mientras corre (donde este disponible)
+  var lock = null;
+  function keepAwake(on){
+    try{
+      if(!("wakeLock" in navigator)) return;
+      if(on){
+        if(!lock) navigator.wakeLock.request("screen").then(function(l){
+          lock = l;
+          l.addEventListener("release", function(){ lock = null; });
+        }).catch(function(){});
+      } else if(lock){
+        lock.release().catch(function(){});
+        lock = null;
+      }
+    }catch(e){}
+  }
+  document.addEventListener("visibilitychange", function(){
+    if(document.visibilityState === "visible" && state.running) keepAwake(true);
+  });
+
+  function start(){
+    primeAudio();
+    if(state.phase === "done") reset();
+    if(state.phase === "idle"){
+      state.total = setsN();
+      state.set = 1;
+      startPhase("work", workMs());
+    } else {
+      state.endAt = Date.now() + state.remaining;
+    }
+    state.running = true;
+    stopTick();
+    state.tick = setInterval(loop, 200);
+    keepAwake(true);
+    render();
+  }
+
+  function pause(){
+    state.running = false;
+    state.remaining = state.endAt - Date.now();
+    if(state.remaining < 0) state.remaining = 0;
+    stopTick();
+    keepAwake(false);
+    render();
+  }
+
+  function reset(){
+    stopTick();
+    keepAwake(false);
+    state.running = false;
+    state.phase = "idle";
+    state.set = 1;
+    state.total = setsN();
+    state.duration = workMs();
+    state.remaining = state.duration;
+    render();
+  }
+
+  startBtn.addEventListener("click", function(){
+    if(state.running) pause(); else start();
+  });
+  resetBtn.addEventListener("click", reset);
+
+  [workIn, breakIn, setsIn].forEach(function(el){
+    el.addEventListener("change", function(){ if(!state.running && state.phase==="idle") reset(); });
+    el.addEventListener("blur", function(){ if(!state.running && state.phase==="idle") reset(); });
+  });
+
+  document.addEventListener("keydown", function(e){
+    if(e.target.tagName === "INPUT" || e.target === volEl) return;
+    if(e.code === "Space"){ e.preventDefault(); if(state.running) pause(); else start(); }
+    if(e.key === "r" || e.key === "R"){ reset(); }
+    if(e.key === "ArrowUp"){ stepVol(1); e.preventDefault(); }
+    if(e.key === "ArrowDown"){ stepVol(-1); e.preventDefault(); }
+    if(e.key === "m" || e.key === "M"){ setVolume(volume === 0 ? lastNonZero : 0, false); }
+  });
+
+  window.addEventListener("beforeunload", function(e){
+    if(state.running){ e.preventDefault(); e.returnValue = ""; }
+  });
+
+  renderVol();
+  reset();
+
+  // service worker: solo aplica cuando esta servido por http(s).
+  // Abierto como archivo local simplemente no hace nada y el timer funciona igual.
+  if("serviceWorker" in navigator && location.protocol.indexOf("http") === 0){
+    window.addEventListener("load", function(){
+      navigator.serviceWorker.register("sw.js").catch(function(){});
+    });
+  }
+})();
+</script>
+</body>
+</html>
