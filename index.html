@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, minimum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#0c0d10">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -21,6 +21,12 @@
   }
   *{box-sizing:border-box;margin:0;padding:0}
   html,body{height:100%}
+  /* sin zoom ni doble-tap en mobile: la app entra entera en pantalla */
+  html{
+    touch-action:manipulation;
+    -webkit-text-size-adjust:100%;text-size-adjust:100%;
+  }
+  body{overscroll-behavior:none}
   body{
     background:var(--bg);
     color:var(--fg);
@@ -54,15 +60,16 @@
   .dot.done{background:var(--fg)}
   .dot.now{background:var(--accent,var(--work));box-shadow:0 0 0 3px rgba(255,255,255,.07)}
 
-  .controls{display:flex;gap:10px;justify-content:center;margin-bottom:34px}
+  .controls{display:flex;gap:8px;justify-content:center;margin-bottom:34px;flex-wrap:wrap}
   button{
     font:inherit;font-size:13px;letter-spacing:.06em;
     background:transparent;color:var(--fg);
     border:1px solid var(--line);border-radius:999px;
-    padding:11px 30px;cursor:pointer;transition:.15s;
+    padding:11px 22px;cursor:pointer;transition:.15s;
+    -webkit-tap-highlight-color:transparent;
   }
   button:hover{border-color:var(--dim)}
-  button.primary{background:var(--fg);color:var(--bg);border-color:var(--fg);min-width:130px}
+  button.primary{background:var(--fg);color:var(--bg);border-color:var(--fg);min-width:120px}
   button.primary:hover{opacity:.85}
   button:disabled{opacity:.3;cursor:default}
 
@@ -124,6 +131,7 @@
 
   <div class="controls">
     <button class="primary" id="startBtn">Start</button>
+    <button id="skipBtn" title="Saltar al siguiente intervalo">Skip</button>
     <button id="resetBtn">Reset</button>
   </div>
 
@@ -142,7 +150,7 @@
     </div>
   </div>
 
-  <div class="hint">space = start / pause &nbsp;·&nbsp; r = reset &nbsp;·&nbsp; ↑ ↓ = volume</div>
+  <div class="hint">space = start / pause &nbsp;·&nbsp; s = skip &nbsp;·&nbsp; r = reset &nbsp;·&nbsp; ↑ ↓ = volume</div>
 </div>
 
 <script>
@@ -151,7 +159,7 @@
 
   var $ = function(id){ return document.getElementById(id); };
   var phaseEl=$("phase"), timeEl=$("time"), progEl=$("prog"), dotsEl=$("dots"),
-      startBtn=$("startBtn"), resetBtn=$("resetBtn"),
+      startBtn=$("startBtn"), skipBtn=$("skipBtn"), resetBtn=$("resetBtn"),
       workIn=$("workIn"), breakIn=$("breakIn"), setsIn=$("setsIn"),
       root=document.documentElement;
 
@@ -227,6 +235,10 @@
     var locked = state.running || (state.phase!=="idle" && state.phase!=="done");
     workIn.disabled = breakIn.disabled = setsIn.disabled = locked;
 
+    // Skip solo tiene sentido dentro de un intervalo en curso
+    skipBtn.disabled = (state.phase === "idle" || state.phase === "done");
+    skipBtn.textContent = (state.phase === "work" && state.set >= state.total) ? "Finish" : "Skip";
+
     document.title = (state.phase==="idle") ? "Focus Timer"
                    : (state.phase==="done") ? "Done · Focus Timer"
                    : fmt(state.remaining) + " " + (state.phase==="work"?"focus":"break");
@@ -264,9 +276,12 @@
   var REPEATS = 3;      // cada aviso de fin de intervalo suena 3 veces
   var GAP = 1.15;       // segundos entre repeticiones
 
-  function chime(kind){
+  // times: cuantas veces se repite el aviso. Al saltar a mano alcanza con una,
+  // porque estas mirando la pantalla; cuando el intervalo termina solo, suena 3 veces.
+  function chime(kind, times){
     var peak = gainFor();
     if(peak === 0) return;
+    var reps = times || REPEATS;
     try{
       if(!actx) actx = new (window.AudioContext||window.webkitAudioContext)();
       if(actx.state === "suspended") actx.resume();
@@ -274,7 +289,7 @@
       if(kind === "tick"){ beep(880,0,.07,peak); return; }
 
       if(kind === "done"){
-        for(var r = 0; r < REPEATS; r++){
+        for(var r = 0; r < reps; r++){
           var t = r * GAP;
           beep(660,t,.3,peak); beep(880,t+.2,.3,peak); beep(1046,t+.4,.6,peak);
         }
@@ -284,7 +299,7 @@
       // break = dos notas ascendentes, work = descendentes
       var a = (kind === "break") ? 660 : 880;
       var b = (kind === "break") ? 880 : 660;
-      for(var i = 0; i < REPEATS; i++){
+      for(var i = 0; i < reps; i++){
         var o = i * GAP;
         beep(a,o,.35,peak);
         beep(b,o+.18,.4,peak);
@@ -377,29 +392,39 @@
     render();
   }
 
-  function next(){
+  // reps = repeticiones del aviso: 3 cuando el intervalo se cumple solo, 1 al saltar a mano
+  function next(reps){
     if(state.phase === "work"){
       if(state.set >= state.total){
-        finish();
+        finish(reps);
       } else {
-        chime("break");
+        chime("break", reps);
         startPhase("break", breakMs());
       }
     } else if(state.phase === "break"){
       state.set += 1;
-      chime("work");
+      chime("work", reps);
       startPhase("work", workMs());
     }
   }
 
-  function finish(){
+  // Skip: corta el intervalo actual y arranca el siguiente ya mismo.
+  // Si estaba pausado, el siguiente queda pausado y listo para arrancar.
+  function skip(){
+    if(state.phase === "idle" || state.phase === "done") return;
+    primeAudio();
+    next(1);
+    render();
+  }
+
+  function finish(reps){
     stopTick();
     keepAwake(false);
     state.running = false;
     state.phase = "done";
     state.remaining = 0;
     state.duration = 1;
-    chime("done");
+    chime("done", reps);
     render();
   }
 
@@ -468,6 +493,7 @@
   startBtn.addEventListener("click", function(){
     if(state.running) pause(); else start();
   });
+  skipBtn.addEventListener("click", skip);
   resetBtn.addEventListener("click", reset);
 
   [workIn, breakIn, setsIn].forEach(function(el){
@@ -478,6 +504,7 @@
   document.addEventListener("keydown", function(e){
     if(e.target.tagName === "INPUT" || e.target === volEl) return;
     if(e.code === "Space"){ e.preventDefault(); if(state.running) pause(); else start(); }
+    if(e.key === "s" || e.key === "S"){ skip(); }
     if(e.key === "r" || e.key === "R"){ reset(); }
     if(e.key === "ArrowUp"){ stepVol(1); e.preventDefault(); }
     if(e.key === "ArrowDown"){ stepVol(-1); e.preventDefault(); }
@@ -487,6 +514,22 @@
   window.addEventListener("beforeunload", function(e){
     if(state.running){ e.preventDefault(); e.returnValue = ""; }
   });
+
+  // --- sin zoom en mobile ---
+  // El meta viewport alcanza en la app instalada; Safari en modo navegador lo ignora,
+  // asi que ademas bloqueamos el pellizco y el doble-tap.
+  ["gesturestart","gesturechange","gestureend"].forEach(function(ev){
+    document.addEventListener(ev, function(e){ e.preventDefault(); }, { passive:false });
+  });
+
+  var lastTouchEnd = 0;
+  document.addEventListener("touchend", function(e){
+    // los controles quedan afuera: no queremos comerles el segundo toque rapido
+    if(e.target.closest && e.target.closest("button, input, .vol")) return;
+    var now = Date.now();
+    if(now - lastTouchEnd < 320) e.preventDefault();
+    lastTouchEnd = now;
+  }, { passive:false });
 
   renderVol();
   reset();

@@ -1,7 +1,7 @@
 /* Focus Timer - service worker
    Cachea todo en la instalacion para que la app funcione sin conexion.
    Si cambias index.html, subi el numero de version de abajo. */
-var CACHE = "focus-timer-v1";
+var CACHE = "focus-timer-v2";
 var ASSETS = [
   "./",
   "./index.html",
