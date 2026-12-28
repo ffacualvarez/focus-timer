@@ -108,6 +108,14 @@
   .vol:focus-visible .knob{box-shadow:0 0 0 4px rgba(255,255,255,.14)}
   .vol.muted .fill,.vol.muted .knob{background:var(--dim)}
 
+  .volwrap{display:flex;align-items:center;gap:12px}
+  button.test{
+    font-size:11px;letter-spacing:.08em;padding:6px 13px;
+    color:var(--dim);border-color:var(--line);
+  }
+  button.test:hover{color:var(--fg);border-color:var(--dim)}
+  button.test.on{color:var(--bg);background:var(--break);border-color:var(--break)}
+
   .hint{margin-top:18px;font-size:11px;color:#42444a;letter-spacing:.04em}
   /* en touch no hay teclado: los atajos no aplican */
   @media (hover:none) and (pointer:coarse){ .hint{display:none} }
@@ -141,16 +149,19 @@
     <div class="row"><label for="setsIn">Sets</label><input id="setsIn" type="number" min="1" max="20" step="1" value="4"></div>
     <div class="row">
       <label id="volLabel">Volume</label>
-      <div class="vol" id="vol" role="slider" tabindex="0" aria-labelledby="volLabel"
-           aria-valuemin="0" aria-valuemax="16" aria-valuenow="10">
-        <div class="track"></div>
-        <div class="fill" id="volFill"></div>
-        <div class="knob" id="volKnob"></div>
+      <div class="volwrap">
+        <button id="testBtn" class="test" title="Escuchar el aviso de fin de intervalo">Test</button>
+        <div class="vol" id="vol" role="slider" tabindex="0" aria-labelledby="volLabel"
+             aria-valuemin="0" aria-valuemax="16" aria-valuenow="14">
+          <div class="track"></div>
+          <div class="fill" id="volFill"></div>
+          <div class="knob" id="volKnob"></div>
+        </div>
       </div>
     </div>
   </div>
 
-  <div class="hint">space = start / pause &nbsp;·&nbsp; s = skip &nbsp;·&nbsp; r = reset &nbsp;·&nbsp; ↑ ↓ = volume</div>
+  <div class="hint">space = start / pause &nbsp;·&nbsp; s = skip &nbsp;·&nbsp; r = reset &nbsp;·&nbsp; t = test &nbsp;·&nbsp; ↑ ↓ = volume</div>
 </div>
 
 <script>
@@ -159,7 +170,7 @@
 
   var $ = function(id){ return document.getElementById(id); };
   var phaseEl=$("phase"), timeEl=$("time"), progEl=$("prog"), dotsEl=$("dots"),
-      startBtn=$("startBtn"), skipBtn=$("skipBtn"), resetBtn=$("resetBtn"),
+      startBtn=$("startBtn"), skipBtn=$("skipBtn"), resetBtn=$("resetBtn"), testBtn=$("testBtn"),
       workIn=$("workIn"), breakIn=$("breakIn"), setsIn=$("setsIn"),
       root=document.documentElement;
 
@@ -247,62 +258,104 @@
   }
 
   // --- sonido (WebAudio, sin archivos externos) ---
-  var actx = null;
+  var actx = null, bus = null;
   var VOL_STEPS = 16;
-  var volume = 10;              // 0..16, como el volumen de macOS
-  var lastNonZero = 10;
+  var volume = 14;              // 0..16, como el volumen de macOS
+  var lastNonZero = 14;
 
-  function gainFor(){
+  function level(){
     if(volume <= 0) return 0;
     var f = volume / VOL_STEPS;
-    return 0.55 * f * f;        // curva cuadratica = escalones parejos al oido
+    return f * f;               // curva cuadratica = escalones parejos al oido
   }
 
-  function beep(freq, when, dur, peak){
+  // Cadena: tono -> bus -> compresor -> salida.
+  // El compresor es red de seguridad: al maximo, dos notas superpuestas no distorsionan.
+  function audio(){
+    if(!actx){
+      actx = new (window.AudioContext || window.webkitAudioContext)();
+      var comp = actx.createDynamicsCompressor();
+      comp.threshold.value = -8;
+      comp.ratio.value = 12;
+      comp.attack.value = 0.003;
+      comp.release.value = 0.25;
+      bus = actx.createGain();
+      bus.gain.value = 1;
+      bus.connect(comp);
+      comp.connect(actx.destination);
+    }
+    if(actx.state === "suspended") actx.resume();
+    return actx;
+  }
+
+  // freq en Hz, at/dur en segundos, peak 0..1 antes del volumen.
+  // type "square" + lowpass da los armonicos que hacen que el aviso corte el ruido ambiente.
+  function tone(freq, at, dur, peak, type, lowpass){
     if(!actx) return;
-    if(peak <= 0.0002) return;
-    var o = actx.createOscillator(), g = actx.createGain();
-    o.type = "sine";
-    o.frequency.value = freq;
-    var t0 = actx.currentTime + when;
+    peak = peak * level();
+    if(peak <= 0.0005) return;
+
+    var o = actx.createOscillator();
+    o.type = type || "sine";
+    o.frequency.setValueAtTime(freq, actx.currentTime + at);
+
+    var node = o;
+    if(lowpass){
+      var lp = actx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = lowpass;
+      o.connect(lp);
+      node = lp;
+    }
+
+    var g = actx.createGain();
+    var t0 = actx.currentTime + at;
     g.gain.setValueAtTime(0.0001, t0);
-    g.gain.exponentialRampToValueAtTime(peak, t0 + 0.02);
+    g.gain.exponentialRampToValueAtTime(peak, t0 + 0.004);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    o.connect(g); g.connect(actx.destination);
+
+    node.connect(g);
+    g.connect(bus);
     o.start(t0);
     o.stop(t0 + dur + 0.05);
   }
 
   var REPEATS = 3;      // cada aviso de fin de intervalo suena 3 veces
   var GAP = 1.15;       // segundos entre repeticiones
+  var OFFSET = 0.18;    // la segunda nota entra aca
+
+  // Aviso: dos tonos alternados de 2000 y 2800 Hz, onda cuadrada filtrada.
+  // Esa zona de frecuencia es donde el oido es mas sensible, asi que corta
+  // el viento y el ruido de fondo mucho mejor que las senoidales graves.
+  var LOW = 2000, HIGH = 2800, SQ = "square", LP = 5500, PEAK = 0.28;
 
   // times: cuantas veces se repite el aviso. Al saltar a mano alcanza con una,
   // porque estas mirando la pantalla; cuando el intervalo termina solo, suena 3 veces.
   function chime(kind, times){
-    var peak = gainFor();
-    if(peak === 0) return;
+    if(level() === 0) return;
     var reps = times || REPEATS;
     try{
-      if(!actx) actx = new (window.AudioContext||window.webkitAudioContext)();
-      if(actx.state === "suspended") actx.resume();
+      audio();
 
-      if(kind === "tick"){ beep(880,0,.07,peak); return; }
+      if(kind === "tick"){ tone(880, 0, .07, .5); return; }
 
       if(kind === "done"){
         for(var r = 0; r < reps; r++){
           var t = r * GAP;
-          beep(660,t,.3,peak); beep(880,t+.2,.3,peak); beep(1046,t+.4,.6,peak);
+          tone(LOW,  t,        .22, PEAK, SQ, LP);
+          tone(HIGH, t + .18,  .22, PEAK, SQ, LP);
+          tone(3400, t + .36,  .30, PEAK, SQ, LP);
         }
         return;
       }
 
-      // break = dos notas ascendentes, work = descendentes
-      var a = (kind === "break") ? 660 : 880;
-      var b = (kind === "break") ? 880 : 660;
+      // break = de grave a agudo, work = de agudo a grave
+      var a = (kind === "break") ? LOW : HIGH;
+      var b = (kind === "break") ? HIGH : LOW;
       for(var i = 0; i < reps; i++){
         var o = i * GAP;
-        beep(a,o,.35,peak);
-        beep(b,o+.18,.4,peak);
+        tone(a, o,          .22, PEAK, SQ, LP);
+        tone(b, o + OFFSET, .26, PEAK, SQ, LP);
       }
     }catch(e){}
   }
@@ -367,10 +420,7 @@
     if(e.key === "m" || e.key === "M"){ setVolume(volume === 0 ? lastNonZero : 0, false); e.preventDefault(); }
   });
   function primeAudio(){
-    try{
-      if(!actx) actx = new (window.AudioContext||window.webkitAudioContext)();
-      if(actx.state === "suspended") actx.resume();
-    }catch(e){}
+    try{ audio(); }catch(e){}
   }
 
   // --- motor ---
@@ -496,6 +546,16 @@
   skipBtn.addEventListener("click", skip);
   resetBtn.addEventListener("click", reset);
 
+  // Test: suena el aviso completo, tal cual lo vas a escuchar al final de un intervalo.
+  var testTimer = null;
+  testBtn.addEventListener("click", function(){
+    primeAudio();
+    chime(state.phase === "break" ? "work" : "break");
+    testBtn.classList.add("on");
+    clearTimeout(testTimer);
+    testTimer = setTimeout(function(){ testBtn.classList.remove("on"); }, 2700);
+  });
+
   [workIn, breakIn, setsIn].forEach(function(el){
     el.addEventListener("change", function(){ if(!state.running && state.phase==="idle") reset(); });
     el.addEventListener("blur", function(){ if(!state.running && state.phase==="idle") reset(); });
@@ -505,6 +565,7 @@
     if(e.target.tagName === "INPUT" || e.target === volEl) return;
     if(e.code === "Space"){ e.preventDefault(); if(state.running) pause(); else start(); }
     if(e.key === "s" || e.key === "S"){ skip(); }
+    if(e.key === "t" || e.key === "T"){ testBtn.click(); }
     if(e.key === "r" || e.key === "R"){ reset(); }
     if(e.key === "ArrowUp"){ stepVol(1); e.preventDefault(); }
     if(e.key === "ArrowDown"){ stepVol(-1); e.preventDefault(); }
